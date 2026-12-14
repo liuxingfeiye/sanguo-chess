@@ -574,6 +574,12 @@ body{
   border-radius:4px;padding:1px 6px;font:700 8.5px Inter,sans-serif;cursor:pointer;
 }
 .btn-mini:hover{background:#283652;border-color:#e5c879;color:#ffe6a4}
+.btn-mini.gold-mini{border-color:#cfa956;background:linear-gradient(135deg,#6f5321,#453211);color:#ffe7a3}
+.btn-mini.gold-mini:hover:not(:disabled){border-color:#ffe39e;background:linear-gradient(135deg,#87662a,#5a4116)}
+.btn-mini:disabled{opacity:.45;cursor:not-allowed}
+.equip-auto-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 0 4px}
+.auto-equip-toggle{display:inline-flex;align-items:center;gap:4px;font-size:9px;color:#d6e2f3;cursor:pointer;user-select:none}
+.auto-equip-toggle input{accent-color:#f0c878;cursor:pointer;margin:0}
 .codex-grid{
   display:grid;grid-template-columns:1fr 1fr;gap:6px;
   max-height:54vh;overflow-y:auto;padding-right:3px;scrollbar-width:thin;
@@ -883,6 +889,13 @@ body{
                 <button type="button" class="btn-mini" id="equipCodexBtn">图鉴</button>
               </span>
             </div>
+            <div class="equip-auto-bar">
+              <label class="auto-equip-toggle" title="选中后每回合及开战前自动穿戴合适装备，优先保障一流名将">
+                <input type="checkbox" id="autoEquipChk">
+                <span>自动配装（名将优先）</span>
+              </label>
+              <button type="button" class="btn-mini gold-mini" id="autoEquipBtn" title="立即将库存神兵按职业定位一键穿戴，优先一流名将">⚡ 一键装备</button>
+            </div>
             <div style="font-size:8.5px;color:#93a4bc;margin-bottom:4px" id="equipHint">点选装备后点武将穿戴（唯一装备 · 跟随剧情解锁）</div>
             <div class="equip-grid" id="equipGrid"></div>
           </div>
@@ -1135,7 +1148,7 @@ let S = {
   goldLedger:{start:10,earned:{},spent:{}},
   hp:500,maxHp:500,round:1,level:3,xp:0,
   gameStage:'story',storyChapter:1,endlessWave:1,
-  equipBag:[],discoveredEquips:[],selectedEquip:null,
+  equipBag:[],discoveredEquips:[],selectedEquip:null,autoEquip:false,
   bench:Array(9).fill(null),shelf:Array(9).fill(null),unrivaled:Array(9).fill(null),
   eliteKeys:[],unrivaledKeys:[],maxedKeys:[],pendingUnits:[],
   board:Array(BOARD_CELLS).fill(null),
@@ -1443,6 +1456,79 @@ function unequipFromUnit(area, idx, eqIndex){
   toast(`已卸下「${sp ? sp.name : '装备'}」放回军械库`);
   pushBattleEvent(`🎒 ${units[u.key].name}${u.star}★ 卸下「${eqName}」放回军械库`, 'info');
   render();
+}
+const TOP_FAMOUS_HEROES = new Set([
+  'lubu','zhugeliang','zhouyu','guanyu','zhaoyun','caocao',
+  'zhangliao','machao','huangzhong','diaochan','sunce','guojia',
+  'pangtong','dongzhuo','lvmeng','huangyueying','yanliang','yuanshao','xuhuang'
+]);
+function heroEquipPriority(u){
+  if (!u || !units[u.key]) return -1;
+  const spec = units[u.key];
+  const eqCount = Array.isArray(u.equips) ? u.equips.length : 0;
+  if (eqCount >= 2) return -1;
+  return (TOP_FAMOUS_HEROES.has(u.key) ? 600 : 0)
+    + (u.star || 1) * 350
+    + spec.cost * 140
+    + (eqCount === 0 ? 500 : 0);
+}
+function scoreEquipForUnit(sp, u){
+  if (!sp || !u || !units[u.key]) return 0;
+  const job = units[u.key].job;
+  let score = (sp.tier || 1) * 25;
+  if (job === '军师'){
+    score += (sp.skillPower||0)*450 + (sp.startEnergy||0)*8 + (sp.rate||0)*220 + (sp.crit||0)*140 + (sp.atk||0)*1.3 + (sp.hp||0)*0.08 + (sp.def||0)*150;
+  } else if (job === '弓将'){
+    score += (sp.atk||0)*2.2 + (sp.crit||0)*420 + (sp.rate||0)*320 + (sp.lifesteal||0)*180 + (sp.skillPower||0)*140 + (sp.hp||0)*0.08;
+  } else if (job === '骑将'){
+    score += (sp.atk||0)*2.2 + (sp.crit||0)*360 + (sp.rate||0)*320 + (sp.lifesteal||0)*340 + (sp.dodge||0)*180 + (sp.hp||0)*0.14 + (sp.def||0)*200;
+  } else if (job === '猛将'){
+    score += (sp.hp||0)*0.25 + (sp.def||0)*650 + (sp.lifesteal||0)*280 + (sp.atk||0)*1.8 + (sp.dodge||0)*160 + (sp.crit||0)*140;
+  } else if (job === '舞姬'){
+    score += (sp.dodge||0)*420 + (sp.skillPower||0)*340 + (sp.startEnergy||0)*7 + (sp.rate||0)*240 + (sp.hp||0)*0.18 + (sp.def||0)*220;
+  } else {
+    score += (sp.skillPower||0)*320 + (sp.startEnergy||0)*7 + (sp.hp||0)*0.22 + (sp.def||0)*420 + (sp.atk||0)*1.5 + (sp.rate||0)*180;
+  }
+  return score;
+}
+function autoEquipPass(quiet = false){
+  if (S.combat || S.transitioning) return 0;
+  S.equipBag = S.equipBag || [];
+  if (!S.equipBag.length){
+    if (!quiet) toast('军械库暂无可穿戴装备');
+    return 0;
+  }
+  const logs = [];
+  while (S.equipBag.length){
+    const candidates = S.board.filter(u => u && (u.equips || []).length < 2);
+    if (!candidates.length) break;
+    candidates.sort((a,b) => heroEquipPriority(b) - heroEquipPriority(a));
+    const bestUnit = candidates[0];
+    if (heroEquipPriority(bestUnit) < 0) break;
+    let bestBagIdx = -1, bestScore = -Infinity;
+    for (let i = 0; i < S.equipBag.length; i++){
+      const sp = equipSpec(S.equipBag[i].id);
+      const sc = scoreEquipForUnit(sp, bestUnit);
+      if (sc > bestScore){ bestScore = sc; bestBagIdx = i; }
+    }
+    if (bestBagIdx < 0) break;
+    const [item] = S.equipBag.splice(bestBagIdx, 1);
+    bestUnit.equips = bestUnit.equips || [];
+    bestUnit.equips.push(item);
+    const sp = equipSpec(item.id);
+    logs.push(`${units[bestUnit.key].name}${bestUnit.star}★←${sp ? sp.icon + sp.name : '神兵'}`);
+  }
+  if (logs.length){
+    S.selectedEquip = null;
+    playSfx('merge');
+    const summary = `⚡ 自动配装：${logs.join('、')}`;
+    pushBattleEvent(summary, 'equip');
+    toast(logs.length > 2 ? `已自动为 ${logs.length} 处战位配装（优先名将）` : summary);
+    render();
+  } else if (!quiet){
+    toast('出战武将均已穿满 2 件装备');
+  }
+  return logs.length;
 }
 function combatRange(key){
   const u = units[key];
@@ -2886,6 +2972,8 @@ function renderEquipTray(){
   const discoveredCount = EQUIPMENTS.filter(e => isEquipDiscovered(e.id)).length;
   if ($('#equipCount')) $('#equipCount').textContent = `库存 ${bag.length}`;
   if ($('#equipDiscoveredStat')) $('#equipDiscoveredStat').textContent = `已发现 ${discoveredCount}/${EQUIPMENTS.length}`;
+  if ($('#autoEquipChk')) $('#autoEquipChk').checked = !!S.autoEquip;
+  if ($('#autoEquipBtn')) $('#autoEquipBtn').disabled = !bag.length || S.combat || S.transitioning;
   if ($('#equipHint')){
     $('#equipHint').textContent = S.selectedEquip
       ? '✨ 请点击任意我方武将穿戴此装备'
@@ -3795,6 +3883,7 @@ function moveSelectedToRoster(targetArea, targetIdx){
   S[targetArea][targetIdx] = unit;
   S.selected = null;
   mergeUnits();
+  if (S.autoEquip && S.equipBag && S.equipBag.length) autoEquipPass(true);
   render();
 }
 
@@ -3814,6 +3903,7 @@ function deployAt(idx){
   S.board[idx] = unit;
   S.selected = null;
   mergeUnits();
+  if (S.autoEquip && S.equipBag && S.equipBag.length) autoEquipPass(true);
   render();
 }
 
@@ -3989,6 +4079,7 @@ function pushFloatText(unit, text, color = '#fff4d1', big = false){
 
 function combat(){
   if (S.combat || S.transitioning || !S.board.some(Boolean)) return;
+  if (S.autoEquip && S.equipBag && S.equipBag.length) autoEquipPass(true);
   S.combat = true;
   S.selected = null;
   S.hoverCell = -1;
@@ -5024,7 +5115,7 @@ function resetNewRun(){
   S.hp = S.maxHp; S.phaseTime = 30; S.gold = 10; resetGoldLedger();
   S.round = 1; S.level = 3; S.xp = 0; S.streak = 0; S.lossStreak = 0; S.won = 0;
   S.gameStage = 'story'; S.storyChapter = 1; S.endlessWave = 1; S.difficulty = 'hard';
-  S.equipBag = []; S.discoveredEquips = []; S.selectedEquip = null;
+  S.equipBag = []; S.discoveredEquips = []; S.selectedEquip = null; S.autoEquip = false;
   S.lock = false; S.milestone20Shown = false; S.storyDoneShown = false; S.freeMode = false; S.unifyShown = false; S.currentOpponentIndex = 0;
   S.eliteKeys = []; S.unrivaledKeys = []; S.maxedKeys = []; S.pendingUnits = [];
   S.board = Array(BOARD_CELLS).fill(null);
@@ -5097,6 +5188,7 @@ function nextRound(){
   S.phaseTime = 30;
   cpuAdvanceRound();
   S.board.forEach(a => { if (a) resetUnitCombatState(a, true); });
+  if (S.autoEquip && S.equipBag && S.equipBag.length) autoEquipPass(true);
   resetGoldLedger();
   changeGold(5, '新回合收入');
   addXp(2);
@@ -5158,6 +5250,7 @@ function loadGame(){
     if (!Array.isArray(S.equipBag)) S.equipBag = [];
     if (!Array.isArray(S.discoveredEquips)) S.discoveredEquips = [];
     allOwnedEquipsMap().forEach((_, id) => { if (!S.discoveredEquips.includes(id)) S.discoveredEquips.push(id); });
+    if (typeof saved.autoEquip !== 'boolean') S.autoEquip = false;
     S.selectedEquip = null;
     if (!Number.isFinite(S.adaptiveAdjustment)) S.adaptiveAdjustment = 0;
     if (!S.goldLedger) resetGoldLedger();
@@ -5247,6 +5340,17 @@ $('#battleTickerItems').addEventListener('click', e => {
 });
 $('#skillPopupClose').onclick = closeSkillPopup;
 if ($('#equipCodexBtn')) $('#equipCodexBtn').onclick = openEquipCodex;
+if ($('#autoEquipBtn')) $('#autoEquipBtn').onclick = () => autoEquipPass(false);
+if ($('#autoEquipChk')) $('#autoEquipChk').onchange = e => {
+  S.autoEquip = !!e.target.checked;
+  if (S.autoEquip){
+    const count = autoEquipPass(true);
+    toast(count ? `已开启自动配装，并穿戴 ${count} 件装备` : '已开启每局自动配装（名将优先）');
+  } else {
+    toast('已关闭自动配装');
+  }
+  renderEquipTray();
+};
 if ($('#equipCodexClose')) $('#equipCodexClose').onclick = closeEquipCodex;
 if ($('#equipCodexOk')) $('#equipCodexOk').onclick = closeEquipCodex;
 if ($('#equipCodexModal')) $('#equipCodexModal').onclick = e => { if (e.target.id === 'equipCodexModal') closeEquipCodex(); };
