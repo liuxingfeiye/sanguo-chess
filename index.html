@@ -892,9 +892,12 @@ body{
             <div class="equip-auto-bar">
               <label class="auto-equip-toggle" title="选中后每回合及开战前自动穿戴合适装备，优先保障一流名将">
                 <input type="checkbox" id="autoEquipChk">
-                <span>自动配装（名将优先）</span>
+                <span>自动配装</span>
               </label>
-              <button type="button" class="btn-mini gold-mini" id="autoEquipBtn" title="立即将库存神兵按职业定位一键穿戴，优先一流名将">⚡ 一键装备</button>
+              <span style="display:flex;gap:4px;align-items:center">
+                <button type="button" class="btn-mini gold-mini" id="autoEquipBtn" title="立即将库存神兵按职业定位一键穿戴，优先一流名将">⚡ 一键装备</button>
+                <button type="button" class="btn-mini" id="unequipAllBtn" title="将全部武将身上的装备一键卸下放回军械库">↩ 一键卸载</button>
+              </span>
             </div>
             <div style="font-size:8.5px;color:#93a4bc;margin-bottom:4px" id="equipHint">点选装备后点武将穿戴（唯一装备 · 跟随剧情解锁）</div>
             <div class="equip-grid" id="equipGrid"></div>
@@ -1529,6 +1532,41 @@ function autoEquipPass(quiet = false){
     toast('出战武将均已穿满 2 件装备');
   }
   return logs.length;
+}
+function countEquippedItems(){
+  let total = 0;
+  [S.board, S.bench, S.shelf, S.unrivaled].forEach(row => {
+    (row || []).forEach(u => {
+      if (u && Array.isArray(u.equips)) total += u.equips.length;
+    });
+  });
+  return total;
+}
+function unequipAllPass(quiet = false){
+  if (S.combat || S.transitioning) return 0;
+  S.equipBag = S.equipBag || [];
+  let removedCount = 0;
+  [S.board, S.bench, S.shelf, S.unrivaled].forEach(row => {
+    (row || []).forEach(u => {
+      if (u && Array.isArray(u.equips) && u.equips.length){
+        while (u.equips.length){
+          S.equipBag.push(u.equips.shift());
+          removedCount++;
+        }
+      }
+    });
+  });
+  if (removedCount > 0){
+    S.selectedEquip = null;
+    playSfx('coin');
+    const msg = `↩ 一键卸载：已将 ${removedCount} 件装备放回军械库`;
+    pushBattleEvent(msg, 'info');
+    if (!quiet) toast(msg);
+    render();
+  } else if (!quiet){
+    toast('当前没有武将穿戴装备');
+  }
+  return removedCount;
 }
 function combatRange(key){
   const u = units[key];
@@ -2974,6 +3012,7 @@ function renderEquipTray(){
   if ($('#equipDiscoveredStat')) $('#equipDiscoveredStat').textContent = `已发现 ${discoveredCount}/${EQUIPMENTS.length}`;
   if ($('#autoEquipChk')) $('#autoEquipChk').checked = !!S.autoEquip;
   if ($('#autoEquipBtn')) $('#autoEquipBtn').disabled = !bag.length || S.combat || S.transitioning;
+  if ($('#unequipAllBtn')) $('#unequipAllBtn').disabled = countEquippedItems() === 0 || S.combat || S.transitioning;
   if ($('#equipHint')){
     $('#equipHint').textContent = S.selectedEquip
       ? '✨ 请点击任意我方武将穿戴此装备'
@@ -3820,16 +3859,19 @@ function sellRoster(area, i){
   const a = row[i];
   if (!a) return;
   const val = Math.max(1, Math.floor(units[a.key].cost * a.star * .75));
-  if (Array.isArray(a.equips) && a.equips.length){
+  const returnedCount = Array.isArray(a.equips) ? a.equips.length : 0;
+  if (returnedCount){
     S.equipBag = S.equipBag || [];
     a.equips.forEach(eq => S.equipBag.push(eq));
+    pushBattleEvent(`🎒 遣散 ${units[a.key].name}${a.star}★，自动卸回 ${returnedCount} 件装备至军械库`, 'info');
   }
   changeGold(val, `遣散${units[a.key].name}`);
   row[i] = null;
   S.selected = null;
   playSfx('coin');
+  if (S.autoEquip && S.equipBag && S.equipBag.length) autoEquipPass(true);
   render();
-  toast(`${units[a.key].name} 已遣散（+${val} 铜钱）`);
+  toast(`${units[a.key].name} 已遣散（+${val} 铜钱${returnedCount ? ` · 卸回${returnedCount}件装备` : ''}）`);
 }
 
 function recallBoardUnit(idx){
@@ -5341,6 +5383,7 @@ $('#battleTickerItems').addEventListener('click', e => {
 $('#skillPopupClose').onclick = closeSkillPopup;
 if ($('#equipCodexBtn')) $('#equipCodexBtn').onclick = openEquipCodex;
 if ($('#autoEquipBtn')) $('#autoEquipBtn').onclick = () => autoEquipPass(false);
+if ($('#unequipAllBtn')) $('#unequipAllBtn').onclick = () => unequipAllPass(false);
 if ($('#autoEquipChk')) $('#autoEquipChk').onchange = e => {
   S.autoEquip = !!e.target.checked;
   if (S.autoEquip){
